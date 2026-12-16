@@ -110,8 +110,45 @@ UiLanguage = cn
 WindowState = 1
 WindowPos = 680 0 1200 1554
 FileStates [
+	[
+		FilePath = E:\Desktop\报销\2611\油\26447000002112965698_140.pdf
+		Favorites [
+		]
+		IsPinned = false
+		IsMissing = false
+		OpenCount = 1
+		UseDefaultState = false
+		DisplayMode = continuous
+		ScrollPos = -1 -1
+		PageNo = 1
+		Zoom = fit page
+		Rotation = 0
+		WindowState = 1
+		WindowPos = 680 0 1200 1554
+		ShowToc = false
+		SidebarDx = 0
+		DisplayR2L = false
+		ReparseIdx = 0
+	]
 ]
 SessionData [
+	[
+		TabStates [
+			[
+				FilePath = E:\Desktop\报销\2611\油\26447000002112965698_140.pdf
+				DisplayMode = continuous
+				PageNo = 1
+				Zoom = fit page
+				Rotation = 0
+				ScrollPos = -1 -1
+				ShowToc = false
+			]
+		]
+		TabIndex = 2
+		WindowState = 1
+		WindowPos = 680 0 1200 1554
+		SidebarDx = 0
+	]
 ]
 TimeOfLastUpdateCheck = 0 0
 OpenCountWeek = 832

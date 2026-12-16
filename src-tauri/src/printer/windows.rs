@@ -505,7 +505,12 @@ pub fn sumatra_print_settings(settings: &crate::printer::PrintSettings) -> Strin
     let mut parts: Vec<String> = Vec::new();
     let paper = settings.paper_size.trim();
     if !paper.is_empty() && !paper.eq_ignore_ascii_case("auto") {
-        parts.push(format!("paper={}", paper));
+        // 用 paperkind=<DMPAPER_ID> 而非 paper=<名字>：驱动纸张名本地化
+        //（如理光 "A5 (148 x 210 mm)"），名字匹配失败会静默回退默认纸型
+        match paper_dm_id(paper) {
+            Some(id) => parts.push(format!("paperkind={}", id)),
+            None => parts.push(format!("paper={}", paper)),
+        }
         // 换了纸型后按比例缩放到新纸张，避免内容被裁切
         parts.push("fit".into());
     }
@@ -607,7 +612,7 @@ mod tests {
             landscape: false,
         };
         let out = sumatra_print_settings(&s);
-        assert_eq!(out, "paper=A3,fit,2x,monochrome,duplexlong");
+        assert_eq!(out, "paperkind=8,fit,2x,monochrome,duplexlong");
     }
 
     #[test]
