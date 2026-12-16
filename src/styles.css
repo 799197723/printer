@@ -122,6 +122,28 @@ body {
   color: #8888a8;
 }
 
+/* 选择文件夹按钮 */
+.folder-btn {
+  border: 1px solid #a0a8d8;
+  background: #ffffff;
+  color: #4b50a8;
+  border-radius: 8px;
+  padding: 5px 14px;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.folder-btn:hover {
+  background: #f0f0ff;
+  border-color: #7b82d0;
+}
+.dropzone.compact .folder-btn {
+  display: none;
+}
+select.settings-input {
+  padding: 0 4px;
+}
+
 /* =====================================================
    文件列表页
    ===================================================== */

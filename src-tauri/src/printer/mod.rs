@@ -23,6 +23,9 @@ pub struct PrintSettings {
     pub duplex: bool,
     /// 横向（true=横向 / false=纵向），默认 false
     pub landscape: bool,
+    /// 纸张大小："auto"（跟随文档/驱动默认）或 "A3"/"A4"/"A5"/"B5"/"letter"/"legal"
+    #[serde(default)]
+    pub paper_size: String,
 }
 
 impl PrintSettings {
@@ -40,6 +43,7 @@ impl Default for PrintSettings {
             color: true,
             duplex: false,
             landscape: false,
+            paper_size: "auto".into(),
         }
     }
 }

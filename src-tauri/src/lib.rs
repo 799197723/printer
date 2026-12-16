@@ -249,14 +249,13 @@ fn get_default_printer() -> String {
     String::new()
 }
 
-#[tauri::command]
-fn get_file_info(path: String) -> Result<FileInfo, String> {
-    let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
-    let name = std::path::Path::new(&path)
+fn file_info_from_path(path: &Path) -> Result<FileInfo, String> {
+    let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| path.clone());
-    let ext = std::path::Path::new(&path)
+        .unwrap_or_else(|| path.to_string_lossy().to_string());
+    let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_uppercase())
         .unwrap_or_else(|| "FILE".to_string());
@@ -274,8 +273,62 @@ fn get_file_info(path: String) -> Result<FileInfo, String> {
         name,
         size: size_str,
         ext,
-        path,
+        path: path.to_string_lossy().to_string(),
     })
+}
+
+#[tauri::command]
+fn get_file_info(path: String) -> Result<FileInfo, String> {
+    file_info_from_path(Path::new(&path))
+}
+
+/// 可打印文件扩展名（与前端 supported 列表保持一致）
+const PRINTABLE_EXTS: &[&str] = &[
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "jpg", "jpeg", "png", "gif", "bmp",
+    "tif", "tiff", "webp", "txt", "rtf", "csv", "md", "html", "htm",
+];
+
+/// 递归收集目录下的可打印文件：按名称排序、跳过隐藏项、最多 2000 个 / 8 层。
+// ponytail: 2000 个 / 8 层上限够批量打印用，要更大目录再调常量
+fn collect_printable(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+    if depth > 8 || out.len() >= 2000 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        if out.len() >= 2000 {
+            break;
+        }
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if name.starts_with('.') {
+            continue;
+        }
+        if p.is_dir() {
+            collect_printable(&p, depth + 1, out);
+        } else if let Some(ext) = p.extension().map(|e| e.to_string_lossy().to_lowercase()) {
+            if PRINTABLE_EXTS.contains(&ext.as_str()) {
+                out.push(p);
+            }
+        }
+    }
+}
+
+/// 扫描文件夹（含子目录）内所有可打印文件，供"选择文件夹"批量添加。
+#[tauri::command]
+fn scan_folder(dir: String) -> Result<Vec<FileInfo>, String> {
+    let root = Path::new(&dir);
+    if !root.is_dir() {
+        return Err(format!("不是有效的文件夹: {}", dir));
+    }
+    let mut paths = Vec::new();
+    collect_printable(root, 0, &mut paths);
+    info!(target: "scan", "scan_folder: {} -> {} 个文件", dir, paths.len());
+    Ok(paths.iter().filter_map(|p| file_info_from_path(p).ok()).collect())
 }
 
 /// 统一打印管线：文件 -> PDF（第一层）-> 系统打印 API（第二层）。
@@ -309,7 +362,7 @@ async fn print_file(
 
         // PDF：尝试 SumatraPDF sidecar（静默、可指定打印机）
         if ext == "pdf" {
-            if let Ok(msg) = printer::windows::print_pdf_via_sumatra(&app, input, &printer_name).await {
+            if let Ok(msg) = printer::windows::print_pdf_via_sumatra(&app, input, &printer_name, &settings).await {
                 let _ = app.emit("print-progress", serde_json::json!({ "fileId": file_id, "status": "sending" }));
                 return Ok(msg);
             }
@@ -321,7 +374,7 @@ async fn print_file(
             "png" | "jpg" | "jpeg" | "gif" | "bmp" | "tif" | "tiff" | "webp"
         ) {
             // 优先程序内置 GDI 直打（零依赖、静默、可指定打印机）；失败回退通用管线
-            if let Ok(msg) = printer::windows::print_image(input, &printer_name) {
+            if let Ok(msg) = printer::windows::print_image(input, &printer_name, &settings) {
                 let _ = app.emit("print-progress", serde_json::json!({ "fileId": file_id, "status": "sending" }));
                 return Ok(msg);
             }
@@ -332,7 +385,7 @@ async fn print_file(
             ext.as_str(),
             "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx"
         ) {
-            match printer::windows::print_office_via_com(input, &printer_name) {
+            match printer::windows::print_office_via_com(input, &printer_name, &settings) {
                 Ok(msg) => {
                     let _ = app.emit("print-progress", serde_json::json!({ "fileId": file_id, "status": "sending" }));
                     return Ok(msg);
@@ -351,7 +404,7 @@ async fn print_file(
         // Windows：转换后得到的 PDF 优先用打包的 SumatraPDF sidecar 静默打印
         //（静默、可指定打印机、不吊起 WPS 等默认关联程序）；失败再回退通用管线。
         #[cfg(target_os = "windows")]
-        if let Ok(msg) = printer::windows::print_pdf_via_sumatra(&app, pdf, &printer_name).await {
+        if let Ok(msg) = printer::windows::print_pdf_via_sumatra(&app, pdf, &printer_name, &settings).await {
             return Ok(msg);
         }
 
@@ -817,6 +870,32 @@ fn save_lang(app: &tauri::AppHandle, lang: &str) {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_printable_filters_and_sorts() {
+        let root = std::env::temp_dir().join("printer_scan_test");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("b.pdf"), b"x").unwrap();
+        std::fs::write(root.join("a.docx"), b"x").unwrap();
+        std::fs::write(root.join("note.xyz"), b"x").unwrap();
+        std::fs::write(root.join(".hidden.pdf"), b"x").unwrap();
+        std::fs::write(root.join("sub").join("c.png"), b"x").unwrap();
+
+        let mut out = Vec::new();
+        collect_printable(&root, 0, &mut out);
+        let names: Vec<String> = out
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["a.docx", "b.pdf", "c.png"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -842,6 +921,7 @@ pub fn run() {
             save_pdf,
             clean_temp_files,
             cancel_print_job,
+            scan_folder,
             downloader::download_libreoffice,
         ])
         .setup(|app| {

@@ -28,6 +28,7 @@
           </div>
           <div class="empty-title" data-i18n="emptyTitle">拖拽文件到此处，或点击选择</div>
           <div class="empty-subtitle" data-i18n="emptySubtitle">支持 PNG、JPG、JPEG、PDF 等常见格式</div>
+          <button type="button" class="folder-btn" id="emptyFolderBtn" data-i18n="selectFolder">选择文件夹</button>
         </div>
       </div>
 
@@ -40,6 +41,7 @@
             <span class="dropzone-title" data-i18n="addFiles">添加更多文件</span>
             <span class="dropzone-subtitle" data-i18n="emptySubtitle">支持 PNG、JPG、JPEG、PDF 等常见格式</span>
           </div>
+          <button type="button" class="folder-btn" id="dropFolderBtn" data-i18n="selectFolder">选择文件夹</button>
         </div>
 
         <!-- 文件列表 -->
@@ -98,6 +100,18 @@
         </div>
         <!-- 打印设置弹出层 -->
         <div class="settings-popup" id="settingsPopup" style="display:none">
+          <div class="settings-row">
+            <span class="settings-label" data-i18n="paperSize">纸张</span>
+            <select id="settingsPaper" class="settings-input">
+              <option value="auto" data-i18n="paperAuto">自动</option>
+              <option value="A4">A4</option>
+              <option value="A3">A3</option>
+              <option value="A5">A5</option>
+              <option value="B5">B5</option>
+              <option value="letter">Letter</option>
+              <option value="legal">Legal</option>
+            </select>
+          </div>
           <div class="settings-row">
             <span class="settings-label" data-i18n="copies">份数</span>
             <input type="number" id="settingsCopies" class="settings-input" min="1" max="99" value="1">

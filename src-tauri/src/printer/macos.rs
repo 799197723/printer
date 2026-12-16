@@ -33,6 +33,11 @@ pub fn print_via_lp(path: &Path, printer: &str, settings: &crate::printer::Print
     });
     // 纵向 / 横向
     cmd.arg("-o").arg(if settings.landscape { "landscape" } else { "portrait" });
+    // 纸张大小（auto 不传，交给驱动/文档默认）
+    let paper = settings.paper_size.trim();
+    if !paper.is_empty() && !paper.eq_ignore_ascii_case("auto") {
+        cmd.arg("-o").arg(format!("media={}", paper));
+    }
     cmd.arg(&path_str);
 
     let output = cmd.output().map_err(|e| e.to_string())?;

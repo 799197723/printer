@@ -125,12 +125,32 @@ pub fn detect_office_com(ext: &str) -> Option<String> {
     }
 }
 
+/// 选中的纸张大小 -> Office COM 的 PaperSize 常量（0 = 用文档自身设置）。
+/// Word: wdPaperA3=6 A4=7 A5=9 B5=11 Letter=2 Legal=4
+/// Excel: xlPaperA3=8 A4=9 A5=11 B5=13 Letter=1 Legal=5
+fn office_paper_id(kind: &str, paper: &str) -> u32 {
+    let p = paper.trim().to_ascii_lowercase();
+    match kind {
+        "word" => match p.as_str() {
+            "a3" => 6, "a4" => 7, "a5" => 9, "b5" => 11, "letter" => 2, "legal" => 4, _ => 0,
+        },
+        "excel" => match p.as_str() {
+            "a3" => 8, "a4" => 9, "a5" => 11, "b5" => 13, "letter" => 1, "legal" => 5, _ => 0,
+        },
+        _ => 0,
+    }
+}
+
 /// 用本机已装的办公软件（WPS / MS Office）COM 自动化，把 Office 文档静默打印到指定打印机。
 /// - 不弹出任何窗口（Visible=$false），不弹保存提示（只读打开 + 关闭时不保存）。
 /// - `printer_name` 为空时打印到系统默认打印机；非空时尝试设置 ActivePrinter。
 /// - 失败（COM 不可用 / 打印异常）返回 Err，由上层回退 LibreOffice 管线。
 #[cfg(target_os = "windows")]
-pub fn print_office_via_com(input: &Path, printer_name: &str) -> Result<String, String> {
+pub fn print_office_via_com(
+    input: &Path,
+    printer_name: &str,
+    settings: &crate::printer::PrintSettings,
+) -> Result<String, String> {
     let ext = input
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
@@ -160,6 +180,7 @@ pub fn print_office_via_com(input: &Path, printer_name: &str) -> Result<String, 
     script.push_str(&format!("$path = '{}'\n", path));
     script.push_str(&format!("$printer = '{}'\n", printer));
     script.push_str(&format!("$kind = '{}'\n", kind));
+    script.push_str(&format!("$paperSize = {}\n", office_paper_id(kind, &settings.paper_size)));
 
     // 设置目标打印机（ActivePrinter 格式：\"Name on Port:\"；获取不到端口则保持默认打印机）
     script.push_str(
@@ -181,12 +202,14 @@ pub fn print_office_via_com(input: &Path, printer_name: &str) -> Result<String, 
     match kind {
         "word" => {
             script.push_str("  $doc = $app.Documents.Open($path, $false, $true, $false)\n");
+            script.push_str("  if ($paperSize -gt 0) { try { $doc.PageSetup.PaperSize = $paperSize } catch { } }\n");
             script.push_str("  $doc.PrintOut()\n");
             script.push_str("  Start-Sleep -Milliseconds 800\n");
             script.push_str("  $doc.Close([ref]0)\n");
         }
         "excel" => {
             script.push_str("  $wb = $app.Workbooks.Open($path, $false, $true)\n");
+            script.push_str("  if ($paperSize -gt 0) { try { foreach ($ws in $wb.Worksheets) { $ws.PageSetup.PaperSize = $paperSize } } catch { } }\n");
             script.push_str("  $wb.PrintOut()\n");
             script.push_str("  Start-Sleep -Milliseconds 800\n");
             script.push_str("  $wb.Close([ref]$false)\n");
@@ -240,9 +263,96 @@ pub fn print_office_via_com(input: &Path, printer_name: &str) -> Result<String, 
     }
 }
 
+/// 纸张大小 -> Windows DMPAPER_* 常量（0/None = 跟随驱动默认）
+#[cfg(target_os = "windows")]
+fn paper_dm_id(paper: &str) -> Option<i16> {
+    use windows::Win32::Graphics::Gdi::{
+        DMPAPER_A3, DMPAPER_A4, DMPAPER_A5, DMPAPER_A6, DMPAPER_B5, DMPAPER_LEGAL,
+        DMPAPER_LETTER, DMPAPER_TABLOID,
+    };
+    let id = match paper.trim().to_ascii_lowercase().as_str() {
+        "a3" => DMPAPER_A3,
+        "a4" => DMPAPER_A4,
+        "a5" => DMPAPER_A5,
+        "a6" => DMPAPER_A6,
+        "b5" => DMPAPER_B5,
+        "letter" => DMPAPER_LETTER,
+        "legal" => DMPAPER_LEGAL,
+        "tabloid" => DMPAPER_TABLOID,
+        _ => return None,
+    };
+    Some(id as i16)
+}
+
+/// 取打印机默认 DEVMODE 并改成指定纸型/方向（GDI 直打图片时传给 CreateDCW）。
+#[cfg(target_os = "windows")]
+fn build_devmode(
+    printer_name: &str,
+    settings: &crate::printer::PrintSettings,
+) -> Option<Box<windows::Win32::Graphics::Gdi::DEVMODEW>> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Graphics::Gdi::{
+        DEVMODEW, DEVMODE_FIELD_FLAGS, DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT, DM_IN_BUFFER,
+        DM_ORIENTATION, DM_OUT_BUFFER, DM_PAPERSIZE,
+    };
+    use windows::Win32::Graphics::Printing::{
+        ClosePrinter, DocumentPropertiesW, OpenPrinterW, PRINTER_HANDLE,
+    };
+
+    let paper_id = paper_dm_id(&settings.paper_size)?;
+    let wide: Vec<u16> = printer_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut h = PRINTER_HANDLE::default();
+    if unsafe { OpenPrinterW(PCWSTR(wide.as_ptr()), &mut h, None) }.is_err() {
+        return None;
+    }
+    let result = (|| -> Option<Box<DEVMODEW>> {
+        let needed = unsafe { DocumentPropertiesW(None, h, PCWSTR(wide.as_ptr()), None, None, 0) };
+        if needed <= 0 {
+            return None;
+        }
+        let mut dm: Box<DEVMODEW> = Box::new(unsafe { std::mem::zeroed() });
+        dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        // 先拿驱动默认 DEVMODE 作为底稿
+        let got = unsafe {
+            DocumentPropertiesW(None, h, PCWSTR(wide.as_ptr()), Some(&mut *dm), None, DM_OUT_BUFFER.0)
+        };
+        if got < 0 {
+            return None;
+        }
+        dm.dmFields = DEVMODE_FIELD_FLAGS(dm.dmFields.0 | DM_PAPERSIZE.0 | DM_ORIENTATION.0);
+        dm.Anonymous1.Anonymous1.dmPaperSize = paper_id;
+        dm.Anonymous1.Anonymous1.dmOrientation = if settings.landscape {
+            DMORIENT_LANDSCAPE as i16
+        } else {
+            DMORIENT_PORTRAIT as i16
+        };
+        // 回写校验：驱动不支持的纸型会被纠正
+        let merged = unsafe {
+            DocumentPropertiesW(
+                None,
+                h,
+                PCWSTR(wide.as_ptr()),
+                Some(&mut *dm),
+                Some(&*dm),
+                DM_IN_BUFFER.0 | DM_OUT_BUFFER.0,
+            )
+        };
+        if merged < 0 {
+            return None;
+        }
+        Some(dm)
+    })();
+    let _ = unsafe { ClosePrinter(h) };
+    result
+}
+
 /// 用 Windows GDI 把图片直接送到打印机（静默、可指定打印机）。
 #[cfg(target_os = "windows")]
-fn print_image_gdi(input: &Path, printer_name: &str) -> Result<String, String> {
+fn print_image_gdi(
+    input: &Path,
+    printer_name: &str,
+    settings: &crate::printer::PrintSettings,
+) -> Result<String, String> {
     use std::ffi::c_void;
     use std::mem::size_of;
     use windows::core::{PCWSTR, PWSTR, HSTRING};
@@ -281,18 +391,25 @@ fn print_image_gdi(input: &Path, printer_name: &str) -> Result<String, String> {
     }
 
     // 2) 确定目标打印机
-    let printer: HSTRING = if printer_name.is_empty() {
+    let printer_text: String = if printer_name.is_empty() {
         let mut buf = [0u16; 256];
         let mut size: u32 = buf.len() as u32;
         let r = unsafe { GetDefaultPrinterW(Some(PWSTR::from_raw(buf.as_mut_ptr())), &mut size) };
         if !r.as_bool() {
             return Err("无法获取默认打印机".into());
         }
-        let len = (size as usize).min(buf.len());
-        HSTRING::from_wide(&buf[..len])
+        let len = (size as usize).saturating_sub(1).min(buf.len());
+        String::from_utf16_lossy(&buf[..len])
     } else {
-        HSTRING::from(printer_name)
+        printer_name.to_string()
     };
+    let printer = HSTRING::from(printer_text.as_str());
+
+    // 选了纸型/方向：改 DEVMODE 后传给 CreateDC，否则用驱动默认
+    let devmode = build_devmode(&printer_text, settings);
+    let dm_ptr = devmode
+        .as_ref()
+        .map(|d| &**d as *const windows::Win32::Graphics::Gdi::DEVMODEW);
 
     // 3) 连接打印机，得到打印机 DC
     let hdc = unsafe {
@@ -300,7 +417,7 @@ fn print_image_gdi(input: &Path, printer_name: &str) -> Result<String, String> {
             windows::core::w!("WINSPOOL"),
             PCWSTR::from_raw(printer.as_ptr()),
             None,
-            None,
+            dm_ptr,
         )
     };
     if hdc.is_invalid() {
@@ -382,25 +499,58 @@ fn print_image_gdi(input: &Path, printer_name: &str) -> Result<String, String> {
     }
 }
 
-/// 用打包的 SumatraPDF sidecar 静默打印 PDF（可指定打印机）。
+/// 把打印设置转成 SumatraPDF 的 `-print-settings` 参数（逗号分隔）。
+/// 文档：paper=A4 / 3x 份数 / monochrome / duplexlong / simplex / fit
+pub fn sumatra_print_settings(settings: &crate::printer::PrintSettings) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let paper = settings.paper_size.trim();
+    if !paper.is_empty() && !paper.eq_ignore_ascii_case("auto") {
+        parts.push(format!("paper={}", paper));
+        // 换了纸型后按比例缩放到新纸张，避免内容被裁切
+        parts.push("fit".into());
+    }
+    if settings.copies > 1 {
+        parts.push(format!("{}x", settings.copies));
+    }
+    if !settings.color {
+        parts.push("monochrome".into());
+    }
+    parts.push(if settings.duplex { "duplexlong".into() } else { "simplex".into() });
+    parts.join(",")
+}
+
+/// 用打包的 SumatraPDF sidecar 静默打印 PDF（可指定打印机、纸型、份数等）。
 /// 需要在运行前通过 `npm run bundle:sumatra` 部署对应架构的 binary 到 src-tauri/binaries/。
 #[cfg(target_os = "windows")]
-pub async fn print_pdf_via_sumatra(app: &tauri::AppHandle, path: &Path, printer_name: &str) -> Result<String, String> {
+pub async fn print_pdf_via_sumatra(
+    app: &tauri::AppHandle,
+    path: &Path,
+    printer_name: &str,
+    settings: &crate::printer::PrintSettings,
+) -> Result<String, String> {
     use tauri_plugin_shell::process::CommandEvent;
     use tauri_plugin_shell::ShellExt;
 
     let pdf_path = path.to_string_lossy().to_string();
+    let print_settings = sumatra_print_settings(settings);
 
     let sidecar = app.shell().sidecar("sumatrapdf").map_err(|e| {
         log::warn!(target: "print", "SumatraPDF sidecar 不可用: {}", e);
         "SumatraPDF 未打包进应用".to_string()
     })?;
 
-    let cmd = if !printer_name.is_empty() {
-        sidecar.args(["-print-to", printer_name, "-silent", pdf_path.as_str()])
-    } else {
-        sidecar.args(["-silent", pdf_path.as_str()])
-    };
+    let mut args: Vec<String> = Vec::new();
+    if !printer_name.is_empty() {
+        args.push("-print-to".into());
+        args.push(printer_name.to_string());
+    }
+    if !print_settings.is_empty() {
+        args.push("-print-settings".into());
+        args.push(print_settings);
+    }
+    args.push("-silent".into());
+    args.push(pdf_path);
+    let cmd = sidecar.args(args);
 
     let (mut rx, child) = cmd.spawn().map_err(|e| {
         log::warn!(target: "print", "SumatraPDF 启动失败: {}", e);
@@ -427,13 +577,58 @@ pub async fn print_pdf_via_sumatra(app: &tauri::AppHandle, path: &Path, printer_
 
 /// GDI 直打图片（零依赖，静默打印）；失败回退通用管线。
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub fn print_image(input: &Path, printer_name: &str) -> Result<String, String> {
+pub fn print_image(
+    input: &Path,
+    printer_name: &str,
+    settings: &crate::printer::PrintSettings,
+) -> Result<String, String> {
     #[cfg(target_os = "windows")]
-    { print_image_gdi(input, printer_name) }
+    { print_image_gdi(input, printer_name, settings) }
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (input, printer_name);
+        let _ = (input, printer_name, settings);
         Err("GDI 直打暂未实现，请使用通用管线".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::printer::PrintSettings;
+
+    #[test]
+    fn sumatra_settings_include_paper_and_scale() {
+        let s = PrintSettings {
+            paper_size: "A3".into(),
+            copies: 2,
+            color: false,
+            duplex: true,
+            landscape: false,
+        };
+        let out = sumatra_print_settings(&s);
+        assert_eq!(out, "paper=A3,fit,2x,monochrome,duplexlong");
+    }
+
+    #[test]
+    fn sumatra_settings_default_auto_has_no_paper() {
+        let out = sumatra_print_settings(&PrintSettings::default());
+        assert_eq!(out, "simplex");
+    }
+
+    #[test]
+    fn office_paper_ids() {
+        assert_eq!(office_paper_id("word", "A4"), 7);
+        assert_eq!(office_paper_id("excel", "a3"), 8);
+        assert_eq!(office_paper_id("powerpoint", "A4"), 0);
+        assert_eq!(office_paper_id("word", "auto"), 0);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn dm_paper_ids() {
+        assert_eq!(paper_dm_id("A4"), Some(9));
+        assert_eq!(paper_dm_id("letter"), Some(1));
+        assert_eq!(paper_dm_id("auto"), None);
     }
 }

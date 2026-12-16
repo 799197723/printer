@@ -57,6 +57,11 @@ export const STRINGS = {
     converting: '转换中...',
     retry: '重试',
     printingLocked: '正在打印的文件无法移除',
+    selectFolder: '选择文件夹',
+    folderNoFiles: '文件夹内没有可打印的文件',
+    folderAdded: '已从文件夹添加 {n} 个文件',
+    paperSize: '纸张',
+    paperAuto: '自动',
   },
   en: {
     unsupportedType: 'This file type is not supported. Only PDF, Office documents, images, and text files are supported.',
@@ -115,6 +120,11 @@ export const STRINGS = {
     converting: 'Converting...',
     retry: 'Retry',
     printingLocked: 'Cannot remove the file currently being printed',
+    selectFolder: 'Select folder',
+    folderNoFiles: 'No printable files in that folder',
+    folderAdded: 'Added {n} file(s) from folder',
+    paperSize: 'Paper',
+    paperAuto: 'Auto',
   },
 };
 

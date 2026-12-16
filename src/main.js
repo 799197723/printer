@@ -24,6 +24,7 @@ const state = {
   cancelPrinting: false, // 用户点击"取消打印"标记，打印循环检测后停止
   currentJobId: null,  // 当前已提交的 CUPS 任务号，用于取消
   settings: {
+    paperSize: 'auto',  // 'auto' | 'A4' | 'A3' | 'A5' | 'B5' | 'letter' | 'legal'
     copies: 1,
     color: true,       // true=彩色 / false=黑白
     duplex: 'off',     // 'off' | 'long' | 'short'
@@ -71,6 +72,7 @@ const titlebar     = $('#titlebar');
 const settingsBtn  = $('#settingsBtn');
 const settingsPopup = $('#settingsPopup');
 const settingsCopies = $('#settingsCopies');
+const settingsPaper = $('#settingsPaper');
 const splitBtn = document.querySelector('.split-btn');
 
 // 标题栏拖动用（Overlay 样式下原生 data-tauri-drag-region 行为不稳定，
@@ -250,6 +252,19 @@ async function init() {
     if (v > 99) v = 99;
     settingsCopies.value = v;
     state.settings.copies = v;
+  });
+  settingsPaper.addEventListener('change', () => {
+    state.settings.paperSize = settingsPaper.value;
+  });
+
+  // 选择文件夹（批量添加文件夹内可打印文件）
+  document.getElementById('emptyFolderBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    selectFolder();
+  });
+  document.getElementById('dropFolderBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    selectFolder();
   });
 
   // 分段选择器：颜色 / 双面 / 方向
@@ -435,6 +450,30 @@ async function selectFiles() {
   }
 }
 
+// 选择文件夹：递归扫描目录内可打印文件并批量加入列表
+async function selectFolder() {
+  if (state.printing) return;
+  try {
+    const dir = await open({ directory: true, multiple: false });
+    if (!dir || typeof dir !== 'string') return;
+    const infos = await invoke('scan_folder', { dir });
+    let added = 0;
+    for (const info of infos) {
+      if (state.files.some(f => f.path === info.path)) continue;
+      info.id = ++fileIdSeq;
+      info.status = 'pending';
+      info.error = '';
+      state.files.push(info);
+      added++;
+    }
+    renderFiles();
+    if (infos.length === 0) toast(t('folderNoFiles'));
+    else if (added > 0) toast(t('folderAdded', { n: added }));
+  } catch (e) {
+    toast(t('selectError') + e);
+  }
+}
+
 async function addFile(path) {
   if (state.printing) return;
   // 去重
@@ -535,6 +574,7 @@ function clearAll() {
 // 读取当前设置面板，组装传给后端的 settings 参数
 function buildPrintSettings() {
   return {
+    paperSize: state.settings.paperSize,
     copies: state.settings.copies,
     color: state.settings.color,
     duplex: state.settings.duplex === 'off' ? false : true,
